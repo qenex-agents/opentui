@@ -40,16 +40,17 @@ pub use record::{BoxSpec, GridSpec, PaintCell, Phase, Recorder};
 pub(crate) use resource::Resource;
 pub use session::{
     Capabilities, CapabilityFlags, Control, Corner, CursorPosition, CursorStyle, CursorUpdate, FrameStats,
-    KittyImageReply, KittyKeyboard, MousePointer, MouseTracking, Multiplexer, OutputTicket, ProgramKind, ProgramState,
-    ProgramStatus, Pump, Remote, RendererState, Session, SessionOptions, SessionState, TerminalOptions, TerminalState,
-    WidthMethod,
+    KittyFileState, KittyImageEncoding, KittyImageFallback, KittyImageReply, KittyImageTransport,
+    KittyImageTransportStatus, KittyKeyboard, MousePointer, MouseTracking, Multiplexer, OutputTicket, ProgramKind,
+    ProgramResume, ProgramState, ProgramStatus, Pump, Remote, RendererState, Session, SessionOptions, SessionState,
+    TerminalOptions, TerminalState, WidthMethod,
 };
 pub use terminal::{
     EmbeddedTerminal, EmbeddedTerminalOptions, TERMINAL_INPUT_BYTES_MAX, TerminalCursor, TerminalCursorShape,
     TerminalKey, TerminalMouse, TerminalMouseAction, TerminalMouseButton, TerminalViewport,
 };
 pub use text::{
-    Image, ImageFit, ImageInfo, ImageProtocol, TextBuffer, TextBufferInfo, TextMeasure, TextView, VisualLine,
+    Crop, Image, ImageFit, ImageInfo, ImageProtocol, TextBuffer, TextBufferInfo, TextMeasure, TextView, VisualLine,
 };
 pub(crate) use video::video_path;
 pub use video::{VideoInfo, VideoState};

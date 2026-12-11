@@ -29,7 +29,7 @@ pub fn fail(property: []const u8, step: usize) ?Failure {
 
 /// How often a command took effect or a property compared, as a test counts them: a check that
 /// never runs passes too.
-var counts: [32]struct { name: []const u8, n: u64 } = undefined;
+var counts: [48]struct { name: []const u8, n: u64 } = undefined;
 var count_names: usize = 0;
 
 pub fn count(name: []const u8) void {
@@ -139,6 +139,7 @@ fn shrink(comptime Context: type, context: *Context, arena: std.mem.Allocator, i
         simpler: while (true) {
             const saved = command.*;
             for (try context.simplify(arena, saved)) |candidate| {
+                if (std.meta.eql(candidate, saved)) continue;
                 command.* = candidate;
                 if (try failsWith(Context, context, arena, result, identity)) continue :simpler;
             }

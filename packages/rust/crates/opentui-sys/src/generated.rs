@@ -5,7 +5,7 @@ use core::ffi::c_void;
 
 /// FNV-1a 64-bit hash of the `opentui.h` these declarations were generated from.
 /// The build script rejects native artifacts whose header has a different hash.
-pub const OPENTUI_HEADER_FNV1A64: u64 = 0x99dd2d0018a6caa3;
+pub const OPENTUI_HEADER_FNV1A64: u64 = 0xc5a63b9a0c654658;
 
 pub type ot_status = i32;
 
@@ -651,6 +651,7 @@ pub const OT_CONTROL_RESET_BACKGROUND: u32 = 9;
 pub const OT_CONTROL_PALETTE_QUERY: u32 = 10;
 pub const OT_CONTROL_PROGRAM_STATUS: u32 = 11;
 pub const OT_CONTROL_END_REPLY_SENTINEL: u32 = 12;
+pub const OT_CONTROL_PROGRAM_RESUME: u32 = 13;
 pub const OT_CURSOR_POSITION: u32 = 1;
 pub const OT_CURSOR_STYLE: u32 = 2;
 pub const OT_CURSOR_BLINKING: u32 = 4;
@@ -666,6 +667,7 @@ pub const OT_PROGRAM_KIND_PERMISSION: u32 = 1;
 pub const OT_PROGRAM_KIND_QUESTION: u32 = 2;
 pub const OT_PROGRAM_KIND_AUTH: u32 = 3;
 pub const OT_PROGRAM_STATUS_PROGRESS: u32 = 1;
+pub const OT_PROGRAM_RESUME_CLEAR: u32 = 1;
 pub const OT_CAP_KITTY_KEYBOARD: u32 = 1;
 pub const OT_CAP_KITTY_GRAPHICS: u32 = 2;
 pub const OT_CAP_RGB: u32 = 4;
@@ -3836,6 +3838,40 @@ const _: () = {
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ot_session_program_resume {
+    pub time: u64,
+    pub pid: u32,
+    pub flags: u32,
+    pub token_len: u32,
+    pub cwd_len: u32,
+    pub argc: u32,
+    pub reserved: u32,
+}
+
+// SAFETY: the record has no padding and only integer or float fields.
+unsafe impl Pod for ot_session_program_resume {}
+
+impl Default for ot_session_program_resume {
+    fn default() -> Self {
+        // SAFETY: every field is an integer, a float, or an array or record of them; all-zero is valid.
+        unsafe { core::mem::zeroed() }
+    }
+}
+
+const _: () = {
+    assert!(core::mem::size_of::<ot_session_program_resume>() == 32);
+    assert!(core::mem::align_of::<ot_session_program_resume>() == 8);
+    assert!(core::mem::offset_of!(ot_session_program_resume, time) == 0);
+    assert!(core::mem::offset_of!(ot_session_program_resume, pid) == 8);
+    assert!(core::mem::offset_of!(ot_session_program_resume, flags) == 12);
+    assert!(core::mem::offset_of!(ot_session_program_resume, token_len) == 16);
+    assert!(core::mem::offset_of!(ot_session_program_resume, cwd_len) == 20);
+    assert!(core::mem::offset_of!(ot_session_program_resume, argc) == 24);
+    assert!(core::mem::offset_of!(ot_session_program_resume, reserved) == 28);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ot_session_capabilities {
     pub struct_size: u32,
     pub abi_version: u32,
@@ -4683,6 +4719,7 @@ unsafe extern "C" {
     pub fn ot_editor_view_measure(context: *mut ot_context, handle: *const ot_handle, width: u32, height: u32, out_info: *mut ot_editor_measure) -> ot_status;
     pub fn ot_editor_view_set_placeholder(context: *mut ot_context, handle: *const ot_handle, bytes: *const u8, byte_count: u32, chunks: *const ot_styled_text_chunk, chunk_count: u32) -> ot_status;
     pub fn ot_context_set_edit_event_callback(context: *mut ot_context, callback: ot_edit_event_callback) -> ot_status;
+    pub fn ot_context_set_selection_colors(context: *mut ot_context, background: *const u16, foreground: *const u16) -> ot_status;
     pub fn ot_scene_set_editor_view(context: *mut ot_context, node: *const ot_handle, view: *const ot_handle) -> ot_status;
     pub fn ot_scene_set_editor_options(context: *mut ot_context, node: *const ot_handle, scene_editor_options: *const ot_scene_editor_options) -> ot_status;
     pub fn ot_image_destroy(context: *mut ot_context, image: *const ot_handle) -> ot_status;

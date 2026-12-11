@@ -2151,6 +2151,12 @@ ot_status ot_editor_view_set_placeholder(ot_context *, const ot_handle *, const 
  * reentry with OT_CONTEXT_BUSY. */
 typedef void (*ot_edit_event_callback)(uint64_t context_id, uint32_t slot, uint32_t generation, uint32_t event);
 ot_status ot_context_set_edit_event_callback(ot_context *, ot_edit_event_callback);
+/* Default selection colors for every text, editor and scene text view of this Context.
+ * A selection without its own background or foreground draws the default's, per
+ * color; with no background from either, it inverts its cells. NULL clears a color.
+ * Colors retain terminal color intent. Takes effect at the next draw of each view,
+ * including current selections. */
+ot_status ot_context_set_selection_colors(ot_context *, const uint16_t background[4], const uint16_t foreground[4]);
 /* Bind only OT_SCENE_EDITOR nodes. A view binds at most one node at a time.
  * NULL unbinds. Binding retains no host memory and does not transfer ownership.
  * Session/node destruction unbinds without destroying the view or edit buffer. */
@@ -2796,13 +2802,14 @@ typedef struct ot_session_terminal_options {
 #define OT_CONTROL_PALETTE_QUERY UINT32_C(10)
 #define OT_CONTROL_PROGRAM_STATUS UINT32_C(11)
 #define OT_CONTROL_END_REPLY_SENTINEL UINT32_C(12)
+#define OT_CONTROL_PROGRAM_RESUME UINT32_C(13)
 
 /* argument is 0/1/2 (disabled/drag/motion) for MOUSE, 0..31 for Kitty flags,
  * 0/1 for QUERY_PIXEL_RESOLUTION, QUERY_THEME_COLORS and PALETTE_QUERY (1 appends
  * the DA1 sentinel, after the validated palette queries in the same packet; a
  * tmux-wrapped query's replies trail tmux's own DA1, so it takes 0), and zero
- * otherwise. CAPABILITY_RESPONSE, TITLE, CURSOR, PALETTE_QUERY, and
- * PROGRAM_STATUS accept payload bytes. reserved must be zero. END_REPLY_SENTINEL,
+ * otherwise. CAPABILITY_RESPONSE, TITLE, CURSOR, PALETTE_QUERY,
+ * PROGRAM_STATUS, and PROGRAM_RESUME accept payload bytes. reserved must be zero. END_REPLY_SENTINEL,
  * accepted in every open phase, turns REPLY_SENTINEL off for good once a DA1
  * reply never came: later Kitty keyboard pushes send no CSI ? u query. */
 typedef struct ot_session_control_options {
@@ -2870,6 +2877,33 @@ typedef struct ot_session_program_status {
     uint32_t title_len;
     uint32_t message_len;
 } ot_session_program_status;
+
+#define OT_PROGRAM_RESUME_CLEAR UINT32_C(1)
+
+/* PROGRAM_RESUME payload is one copied ot_session_program_resume, with native
+ * byte order and no alignment requirement, followed by argc little-endian u32
+ * element lengths, then exactly token_len, cwd_len, and the element bytes in
+ * that order. It writes one OSC 7577 Program Resume Protocol report (rev 0.6),
+ * pid=P:time=T:argv=E1,...[:cwd=C]:mac=H, where H is the lowercase hex SHA-256
+ * of the body, one ':', and the token; the token is never written. CLEAR writes
+ * clear=1 instead of argv and takes argc 0 and cwd_len 0; otherwise argc is
+ * 1..64. token is nonempty; its shape is the terminal's to check. pid and time
+ * (seconds since the Unix epoch) are nonzero. Elements and cwd are UTF-8
+ * without C0, DEL, or C1 controls and are written as base64. The first element
+ * is nonempty, does not start with '-', and is a bare name (no '/', '\', or
+ * drive letter) or an absolute path. cwd, when present, is an absolute path.
+ * Absolute is a leading '/', or on Windows X:\, X:/, or \\server\share. The
+ * whole sequence is at most 2048 bytes. Output is never multiplexer-wrapped.
+ * reserved must be zero. */
+typedef struct ot_session_program_resume {
+    uint64_t time;
+    uint32_t pid;
+    uint32_t flags;
+    uint32_t token_len;
+    uint32_t cwd_len;
+    uint32_t argc;
+    uint32_t reserved;
+} ot_session_program_resume;
 
 #define OT_CAP_KITTY_KEYBOARD UINT32_C(1)
 #define OT_CAP_KITTY_GRAPHICS UINT32_C(2)
@@ -3671,6 +3705,8 @@ ot_status ot_session_get_terminal_state(ot_context *context, const ot_handle *se
  * Titles are UTF-8 without C0, DEL, or C1 controls, at most 4091 bytes.
  * Program status reports do not depend on detected support; terminals ignore
  * OSC 7501 they do not implement. OT_CAP_PROGRAM_STATUS reports a query reply.
+ * Program resume reports do not depend on detected support either; a terminal
+ * ignores one unless it set the token in the program's environment.
  * All output uses ordinary capacity and stays behind earlier raw/frame bytes,
  * including copied tickets. Setup enables detected features after screen selection.
  * Admission failure changes neither terminal state nor accepted output.
@@ -3806,7 +3842,9 @@ ot_status ot_session_get_write_limit(ot_context *context, const ot_handle *sessi
 
 /* Copy the complete write or reject it without changing accepted output.
  * bytes may be NULL only when byte_count is zero. Queued and unacknowledged
- * bytes share the finite limits. The caller retains no native memory borrow. */
+ * bytes share the finite limits. The caller retains no native memory borrow.
+ * After a write that holds ESC[2J or ESC[3J, the next frame sends its Kitty
+ * images again; a forced frame also repaints the cells. */
 ot_status ot_session_write(
     ot_context *context,
     const ot_handle *session,
