@@ -1,9 +1,11 @@
 /**
- * An ACP agent as a child process: its JSON-RPC connection, the files it asks for and the
- * sessions it runs.
+ * An ACP agent as a child process: its JSON-RPC connection, the files it asks for, the commands
+ * it runs and the sessions it keeps.
  *
  * The client owns the process. Disposing it, or a session on it, stops the agent.
  */
+
+import { isAbsolute } from "node:path"
 
 import { errorMessage, readArray, readNumber, readRecord, readString } from "../json.js"
 import {
@@ -23,9 +25,13 @@ import {
   AcpErrorCodes,
   type AcpAgentInfo,
   type AcpAuthMethod,
+  type AcpCreateTerminalResult,
   type AcpInitializeParams,
   type AcpInitializeResult,
+  type AcpMcpServer,
   type AcpNewSessionParams,
+  type AcpTerminalExitStatus,
+  type AcpTerminalOutputResult,
 } from "./protocol.js"
 import { AcpAgentSession, type AcpSessionHost } from "./session.js"
 
@@ -56,11 +62,30 @@ export interface AcpClientOptions {
   readonly onLog?: (text: string) => void
   /** How the agent process is started. Tests substitute an in-memory process. */
   readonly spawn?: SpawnProcess
+  /** The MCP servers the IDE gives every session, for example the ones OpenBot runs. */
+  readonly mcpServers?: readonly AcpMcpServer[]
+  /** How a terminal command is started. Tests substitute an in-memory process. */
+  readonly spawnTerminal?: SpawnProcess
 }
 
 const INITIALIZE_TIMEOUT_MS = 30_000
 const SESSION_TIMEOUT_MS = 30_000
 const EXIT_TIMEOUT_MS = 1_000
+const DEFAULT_OUTPUT_BYTE_LIMIT = 256 * 1024
+const MAX_OUTPUT_BYTE_LIMIT = 1024 * 1024
+const MAX_TERMINALS = 32
+
+/** One command an agent runs. Its output is kept up to `limit` bytes, newest last. */
+interface AcpTerminal {
+  readonly sessionId: string
+  readonly child: ChildProcessHandle
+  readonly limit: number
+  readonly finished: Promise<{ code: number | null; signal: NodeJS.Signals | null }>
+  output: string
+  bytes: number
+  truncated: boolean
+  exit: AcpTerminalExitStatus | null
+}
 
 export class AcpClient implements AcpSessionHost {
   private readonly options: AcpClientOptions
@@ -71,6 +96,8 @@ export class AcpClient implements AcpSessionHost {
   private starting: Promise<void> | null = null
   private disposal: Promise<void> | null = null
   private disposed = false
+  private readonly terminals = new Map<string, AcpTerminal>()
+  private nextTerminalId = 1
 
   constructor(options: AcpClientOptions) {
     this.options = options
@@ -103,7 +130,7 @@ export class AcpClient implements AcpSessionHost {
   /** Creates a session on the started agent. */
   async newSession(): Promise<AcpAgentSession> {
     await this.start()
-    const params: AcpNewSessionParams = { cwd: this.options.cwd, mcpServers: [] }
+    const params: AcpNewSessionParams = { cwd: this.options.cwd, mcpServers: this.options.mcpServers ?? [] }
     let result: unknown
     try {
       result = await this.connection.request<unknown>("session/new", params, { timeoutMs: SESSION_TIMEOUT_MS })
@@ -150,7 +177,7 @@ export class AcpClient implements AcpSessionHost {
 
     const params: AcpInitializeParams = {
       protocolVersion: ACP_PROTOCOL_VERSION,
-      clientCapabilities: { fs: { readTextFile: true, writeTextFile: true } },
+      clientCapabilities: { fs: { readTextFile: true, writeTextFile: true }, terminal: true },
       clientInfo: this.options.clientInfo,
     }
     const result = await Promise.race([
@@ -196,6 +223,7 @@ export class AcpClient implements AcpSessionHost {
   private handleClose(reason: string): void {
     for (const session of this.sessions.values()) session.handleAgentClosed(reason)
     this.sessions.clear()
+    this.closeTerminals()
     if (!this.disposed) this.log(`connection closed: ${reason}`)
   }
 
@@ -221,10 +249,127 @@ export class AcpClient implements AcpSessionHost {
         if (!session) throw unknownSession(record?.sessionId)
         return session.handlePermissionRequest(params)
       }
+      case "terminal/create":
+        return this.createTerminal(params)
+      case "terminal/output": {
+        const { terminal } = this.terminalFor(params)
+        const result: AcpTerminalOutputResult = { output: terminal.output, truncated: terminal.truncated }
+        return terminal.exit === null ? result : { ...result, exitStatus: terminal.exit }
+      }
+      case "terminal/wait_for_exit":
+        return this.waitForTerminalExit(params)
+      case "terminal/kill": {
+        this.terminalFor(params).terminal.child.kill()
+        return null
+      }
+      case "terminal/release": {
+        const { id, terminal } = this.terminalFor(params)
+        terminal.child.kill()
+        this.terminals.delete(id)
+        return null
+      }
       default:
-        // The IDE offers no terminals and no other client methods.
         throw new JsonRpcError(JsonRpcErrorCodes.MethodNotFound, `Unsupported method ${method}`)
     }
+  }
+
+  /** Starts a command for the agent. Its output is streamed into a bounded buffer. */
+  private createTerminal(params: unknown): AcpCreateTerminalResult {
+    const record = readRecord(params)
+    const sessionId = readString(record?.sessionId)
+    if (sessionId === undefined || !this.sessions.has(sessionId)) throw unknownSession(record?.sessionId)
+    const command = readString(record?.command)
+    if (command === undefined || command === "") {
+      throw new JsonRpcError(JsonRpcErrorCodes.InvalidParams, "terminal/create needs a command")
+    }
+    if (this.terminals.size >= MAX_TERMINALS) {
+      throw new JsonRpcError(JsonRpcErrorCodes.InvalidParams, `The agent already has ${MAX_TERMINALS} terminals`)
+    }
+    const args = readTerminalArgs(record?.args)
+    const env = readTerminalEnv(record?.env)
+    const cwd = readTerminalCwd(record?.cwd, this.options.cwd)
+    const limit = outputLimit(readNumber(record?.outputByteLimit))
+    const child = (this.options.spawnTerminal ?? spawnProcess)(command, args, {
+      cwd,
+      env: env === undefined ? process.env : { ...process.env, ...env },
+    })
+    const decoder = new TextDecoder()
+    const finished = Promise.all([child.exited, drained(child.stdout), drained(child.stderr)]).then(
+      ([status]) => status,
+    )
+    const terminal: AcpTerminal = {
+      sessionId,
+      child,
+      limit,
+      finished,
+      output: "",
+      bytes: 0,
+      truncated: false,
+      exit: null,
+    }
+    const terminalId = `terminal-${this.nextTerminalId++}`
+    this.terminals.set(terminalId, terminal)
+    const append = (chunk: Uint8Array) => this.appendTerminal(terminal, decoder.decode(chunk, { stream: true }))
+    child.stdout.onData(append)
+    child.stderr.onData(append)
+    void finished.then(
+      (status) => {
+        this.appendTerminal(terminal, decoder.decode())
+        terminal.exit = { exitCode: status.code, signal: status.signal }
+      },
+      (error: unknown) => this.log(`terminal ${terminalId} could not run: ${errorMessage(error)}`),
+    )
+    return { terminalId }
+  }
+
+  private terminalFor(params: unknown): { id: string; terminal: AcpTerminal } {
+    const record = readRecord(params)
+    const sessionId = readString(record?.sessionId)
+    if (sessionId === undefined || !this.sessions.has(sessionId)) throw unknownSession(record?.sessionId)
+    const id = readString(record?.terminalId)
+    const terminal = id === undefined ? undefined : this.terminals.get(id)
+    if (id === undefined || terminal === undefined || terminal.sessionId !== sessionId) {
+      throw new JsonRpcError(AcpErrorCodes.ResourceNotFound, "Unknown terminal", { terminalId: id })
+    }
+    return { id, terminal }
+  }
+
+  private async waitForTerminalExit(params: unknown): Promise<AcpTerminalExitStatus> {
+    const { terminal } = this.terminalFor(params)
+    if (terminal.exit !== null) return terminal.exit
+    try {
+      const status = await terminal.finished
+      terminal.exit ??= { exitCode: status.code, signal: status.signal }
+      return terminal.exit
+    } catch (error) {
+      throw new JsonRpcError(JsonRpcErrorCodes.InternalError, `The terminal could not run: ${errorMessage(error)}`)
+    }
+  }
+
+  /** Appends decoded output and drops the oldest characters until the byte limit holds again. */
+  private appendTerminal(terminal: AcpTerminal, text: string): void {
+    if (text === "") return
+    terminal.output += text
+    terminal.bytes += Buffer.byteLength(text)
+    if (terminal.bytes <= terminal.limit) return
+    terminal.truncated = true
+    const excess = terminal.bytes - terminal.limit
+    let cut = 0
+    let dropped = 0
+    while (cut < terminal.output.length && dropped < excess) {
+      const code = terminal.output.codePointAt(cut)
+      if (code === undefined) break
+      const size = code > 0xffff ? 2 : 1
+      dropped += Buffer.byteLength(terminal.output.slice(cut, cut + size))
+      cut += size
+    }
+    terminal.output = terminal.output.slice(cut)
+    terminal.bytes -= dropped
+  }
+
+  private closeTerminals(): void {
+    for (const terminal of this.terminals.values()) terminal.child.kill()
+    this.terminals.clear()
   }
 
   private async readTextFile(
@@ -264,6 +409,55 @@ function unknownSession(sessionId: unknown): JsonRpcError {
 function authRequiredMessage(methods: readonly AcpAuthMethod[] | undefined): string {
   const names = methods?.map((method) => method.name).join(", ")
   return `The agent requires authentication${names ? ` (${names})` : ""}. Authenticate with the agent outside the IDE, then try again.`
+}
+
+function drained(source: { onEnd(listener: () => void): void; onError(listener: (error: unknown) => void): void }) {
+  return new Promise<void>((resolve) => {
+    source.onEnd(() => resolve())
+    source.onError(() => resolve())
+  })
+}
+
+function readTerminalArgs(value: unknown): string[] {
+  if (value === undefined || value === null) return []
+  const entries = readArray(value)
+  if (entries === undefined || entries.some((entry) => typeof entry !== "string")) {
+    throw new JsonRpcError(JsonRpcErrorCodes.InvalidParams, "terminal/create args must be an array of strings")
+  }
+  return entries.filter((entry): entry is string => typeof entry === "string")
+}
+
+function readTerminalEnv(value: unknown): Record<string, string> | undefined {
+  if (value === undefined || value === null) return undefined
+  const entries = readArray(value)
+  if (entries === undefined) {
+    throw new JsonRpcError(JsonRpcErrorCodes.InvalidParams, "terminal/create env must be an array")
+  }
+  const env: Record<string, string> = {}
+  for (const entry of entries) {
+    const record = readRecord(entry)
+    const name = readString(record?.name)
+    const variable = readString(record?.value)
+    if (name === undefined || variable === undefined) {
+      throw new JsonRpcError(JsonRpcErrorCodes.InvalidParams, "terminal/create env needs a name and a value")
+    }
+    env[name] = variable
+  }
+  return env
+}
+
+function readTerminalCwd(value: unknown, fallback: string): string {
+  const cwd = readString(value)
+  if (cwd === undefined) return fallback
+  if (!isAbsolute(cwd)) {
+    throw new JsonRpcError(JsonRpcErrorCodes.InvalidParams, "terminal/create cwd must be an absolute path")
+  }
+  return cwd
+}
+
+function outputLimit(value: number | undefined): number {
+  if (value === undefined || !Number.isFinite(value) || value < 0) return DEFAULT_OUTPUT_BYTE_LIMIT
+  return Math.min(Math.floor(value), MAX_OUTPUT_BYTE_LIMIT)
 }
 
 function readAgentInfo(value: unknown): AcpAgentInfo | undefined {

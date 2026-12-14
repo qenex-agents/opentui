@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url"
 
 import { AcpClient } from "./acp/index.js"
 import { IdeApp, type AgentEntry } from "./app.js"
-import { loadIdeConfig, type IdeConfig } from "./config.js"
+import { loadIdeConfig, toAcpMcpServers, type IdeConfig } from "./config.js"
 import { LspManager } from "./lsp/index.js"
 import { QenexAgentSession, QenexClient } from "./qenex/index.js"
 import { VERSION } from "./version.js"
@@ -99,6 +99,7 @@ export function createAgentEntries(
   log: (text: string) => void,
 ): AgentEntry[] {
   const entries: AgentEntry[] = []
+  const mcpServers = toAcpMcpServers(config.mcpServers)
   const host = {
     readTextFile: (path: string, line?: number, limit?: number) => app.readTextFile(path, line, limit),
     writeTextFile: (path: string, content: string) => app.writeTextFile(path, content),
@@ -117,6 +118,7 @@ export function createAgentEntries(
           env: agent.env,
           cwd: workspaceRoot,
           host,
+          mcpServers,
           clientInfo: { name: "qenex-ide", title: "QENEX IDE", version: VERSION },
           onStderr: (text) => log(`[${id}] ${text}`),
           onLog: (text) => log(`[${id}] ${text}`),

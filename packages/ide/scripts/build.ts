@@ -102,13 +102,31 @@ function run(command: string, args: readonly string[]): { status: number | null;
 /** Fails with an explanation when the native library the executable must embed is not installed. */
 function requireNativePackage(target: BuildTarget): void {
   const packageName = `@opentui/core-${target.platform}-${target.arch}${target.libc === "musl" ? "-musl" : ""}`
-  try {
-    Bun.resolveSync(packageName, packageDir)
-  } catch {
+  // The platform package is an optional dependency of @opentui/core, so Bun installs it beside
+  // that package rather than in a directory above the IDE.
+  const core = corePackageDir()
+  if (!resolves(packageName, packageDir) && (core === undefined || !resolves(packageName, core))) {
     throw new Error(
       `${packageName} is not installed, so the executable would have no native library to embed. ` +
         `Run \`bun install --target ${target.name}\` and build again.`,
     )
+  }
+}
+
+function corePackageDir(): string | undefined {
+  try {
+    return dirname(Bun.resolveSync("@opentui/core/package.json", packageDir))
+  } catch {
+    return undefined
+  }
+}
+
+function resolves(packageName: string, from: string): boolean {
+  try {
+    Bun.resolveSync(packageName, from)
+    return true
+  } catch {
+    return false
   }
 }
 

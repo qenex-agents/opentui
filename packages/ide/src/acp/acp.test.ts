@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 
 import type { TranscriptItem } from "../agent/transcript.js"
-import { TestPeer, failureOf, settle, spawnPeer } from "../testing/peer.js"
+import { TestPeer, failureOf, settle, spawnPeer, waitFor } from "../testing/peer.js"
 import { AcpClient, type AcpClientOptions, type AcpHost } from "./client.js"
 import { formatDiff } from "./normalize.js"
 
@@ -21,6 +21,8 @@ interface SetupOptions {
   readonly host?: AcpHost
   /** Replaces the default spawn. */
   readonly spawn?: AcpClientOptions["spawn"]
+  /** The MCP servers the client gives the session. */
+  readonly mcpServers?: AcpClientOptions["mcpServers"]
 }
 
 /** A client for an in-memory agent that initializes, creates one session and answers nothing else. */
@@ -48,6 +50,7 @@ function setup(options: SetupOptions = {}) {
     clientInfo: { name: "qenex-ide", title: "QENEX IDE", version: "0.1.0" },
     onLog: options.onLog,
     spawn: options.spawn ?? spawnPeer(peer),
+    mcpServers: options.mcpServers,
   })
   peer.onMessage = (message) => {
     if (message.id === undefined || message.id === null) return
@@ -81,6 +84,15 @@ function itemsOf(session: { transcript: { getItems(): readonly TranscriptItem[] 
   return session.transcript.getItems()
 }
 
+/** Sends a request to the client and waits for its answer. */
+async function answered(peer: TestPeer, id: number, method: string, params: unknown) {
+  peer.send({ jsonrpc: "2.0", id, method, params })
+  await waitFor(() => peer.sent.some((message) => message.id === id))
+  const answer = peer.sent.find((message) => message.id === id)
+  if (answer === undefined) throw new Error(`No answer to ${method}`)
+  return answer
+}
+
 /** Sends a prompt and returns the id of the `session/prompt` request the client made. */
 async function prompting(peer: TestPeer, session: { prompt(text: string): Promise<void> }) {
   const prompt = session.prompt("Explain this file")
@@ -95,13 +107,24 @@ describe("AcpClient", () => {
 
     expect(peer.request("initialize").params).toEqual({
       protocolVersion: 1,
-      clientCapabilities: { fs: { readTextFile: true, writeTextFile: true } },
+      clientCapabilities: { fs: { readTextFile: true, writeTextFile: true }, terminal: true },
       clientInfo: { name: "qenex-ide", title: "QENEX IDE", version: "0.1.0" },
     })
     expect(peer.request("session/new").params).toEqual({ cwd: CWD, mcpServers: [] })
     expect(agentSession.id).toBe("sess_1")
     expect(agentSession.kind).toBe("acp")
     expect(agentSession.label).toBe("Test Agent")
+    await client.dispose()
+  })
+
+  test("gives the session its MCP servers", async () => {
+    const mcpServers: NonNullable<AcpClientOptions["mcpServers"]> = [
+      { name: "openbot", command: "npx", args: ["-y", "openbot-mcp"], env: [{ name: "TOKEN", value: "t" }] },
+      { type: "http", name: "remote", url: "https://mcp.example/eve", headers: [] },
+    ]
+    const { peer, client } = await session({ mcpServers })
+
+    expect(peer.request("session/new").params).toEqual({ cwd: CWD, mcpServers })
     await client.dispose()
   })
 
@@ -190,7 +213,6 @@ describe("AcpClient", () => {
       method: "fs/write_text_file",
       params: { sessionId: "sess_1", path: "/workspace/new.ts", content: "export {}" },
     })
-    peer.send({ jsonrpc: "2.0", id: 24, method: "terminal/create", params: { command: "rm -rf /" } })
     peer.send({
       jsonrpc: "2.0",
       id: 25,
@@ -205,7 +227,7 @@ describe("AcpClient", () => {
         .filter((message) => typeof message.id === "number" && message.id >= 20)
         .map((message) => [message.id, message]),
     )
-    expect([...answers.keys()].sort()).toEqual([20, 21, 22, 23, 24, 25])
+    expect([...answers.keys()].sort()).toEqual([20, 21, 22, 23, 25])
     expect(answers.get(20)).toEqual({ jsonrpc: "2.0", id: 20, result: { content: MAIN_TEXT } })
     expect(answers.get(21)).toEqual({ jsonrpc: "2.0", id: 21, result: { content: "const b = 2" } })
     expect(answers.get(22)).toEqual({
@@ -218,11 +240,6 @@ describe("AcpClient", () => {
       },
     })
     expect(answers.get(23)).toEqual({ jsonrpc: "2.0", id: 23, result: null })
-    expect(answers.get(24)).toEqual({
-      jsonrpc: "2.0",
-      id: 24,
-      error: { code: -32601, message: "Unsupported method terminal/create" },
-    })
     expect(answers.get(25)).toEqual({
       jsonrpc: "2.0",
       id: 25,
@@ -247,6 +264,103 @@ describe("AcpClient", () => {
     await client.dispose()
 
     expect(peer.killed).toBe(1)
+  })
+})
+
+describe("AcpClient terminals", () => {
+  const RUNTIME = process.execPath
+  const WORKING_DIR = process.cwd()
+
+  test("runs a command, returns its output and exit status, and releases it", async () => {
+    const { peer, client } = await session()
+    const created = await answered(peer, 40, "terminal/create", {
+      sessionId: "sess_1",
+      command: RUNTIME,
+      args: ["-e", "process.stdout.write('hello')"],
+      cwd: WORKING_DIR,
+    })
+    expect(created.result).toEqual({ terminalId: "terminal-1" })
+
+    const exit = await answered(peer, 41, "terminal/wait_for_exit", { sessionId: "sess_1", terminalId: "terminal-1" })
+    expect(exit.result).toEqual({ exitCode: 0, signal: null })
+
+    const output = await answered(peer, 42, "terminal/output", { sessionId: "sess_1", terminalId: "terminal-1" })
+    expect(output.result).toEqual({
+      output: "hello",
+      truncated: false,
+      exitStatus: { exitCode: 0, signal: null },
+    })
+
+    const released = await answered(peer, 43, "terminal/release", { sessionId: "sess_1", terminalId: "terminal-1" })
+    expect(released.result).toBeNull()
+    await client.dispose()
+  })
+
+  test("keeps the newest output within the byte limit at a character boundary", async () => {
+    const { peer, client } = await session()
+    await answered(peer, 44, "terminal/create", {
+      sessionId: "sess_1",
+      command: RUNTIME,
+      args: ["-e", "process.stdout.write('abcdefghij')"],
+      cwd: WORKING_DIR,
+      outputByteLimit: 4,
+    })
+    await answered(peer, 45, "terminal/wait_for_exit", { sessionId: "sess_1", terminalId: "terminal-1" })
+    const ascii = await answered(peer, 46, "terminal/output", { sessionId: "sess_1", terminalId: "terminal-1" })
+    expect(ascii.result).toMatchObject({ output: "ghij", truncated: true })
+
+    await answered(peer, 47, "terminal/create", {
+      sessionId: "sess_1",
+      command: RUNTIME,
+      args: ["-e", "process.stdout.write('ééé')"],
+      cwd: WORKING_DIR,
+      outputByteLimit: 3,
+    })
+    await answered(peer, 48, "terminal/wait_for_exit", { sessionId: "sess_1", terminalId: "terminal-2" })
+    const multibyte = await answered(peer, 49, "terminal/output", { sessionId: "sess_1", terminalId: "terminal-2" })
+    expect(multibyte.result).toMatchObject({ output: "é", truncated: true })
+    await client.dispose()
+  })
+
+  test("kills and releases a running command", async () => {
+    const { peer, client } = await session()
+    await answered(peer, 50, "terminal/create", {
+      sessionId: "sess_1",
+      command: RUNTIME,
+      args: ["-e", "setTimeout(() => {}, 60000)"],
+      cwd: WORKING_DIR,
+    })
+
+    const killed = await answered(peer, 51, "terminal/kill", { sessionId: "sess_1", terminalId: "terminal-1" })
+    expect(killed.result).toBeNull()
+    const exit = await answered(peer, 52, "terminal/wait_for_exit", { sessionId: "sess_1", terminalId: "terminal-1" })
+    expect((exit.result as { exitCode: number | null }).exitCode).not.toBe(0)
+
+    await answered(peer, 53, "terminal/release", { sessionId: "sess_1", terminalId: "terminal-1" })
+    const missing = await answered(peer, 54, "terminal/output", { sessionId: "sess_1", terminalId: "terminal-1" })
+    expect(missing.error).toEqual({ code: -32002, message: "Unknown terminal", data: { terminalId: "terminal-1" } })
+    await client.dispose()
+  })
+
+  test("refuses a terminal request that names no started command", async () => {
+    const { peer, client } = await session()
+
+    const noCommand = await answered(peer, 55, "terminal/create", { sessionId: "sess_1" })
+    expect(noCommand.error).toEqual({ code: -32602, message: "terminal/create needs a command" })
+
+    const unknownSession = await answered(peer, 56, "terminal/create", { sessionId: "other", command: "echo" })
+    expect(unknownSession.error).toEqual({ code: -32002, message: "Unknown session", data: { sessionId: "other" } })
+
+    const unknownTerminal = await answered(peer, 57, "terminal/output", {
+      sessionId: "sess_1",
+      terminalId: "terminal-9",
+    })
+    expect(unknownTerminal.error).toEqual({
+      code: -32002,
+      message: "Unknown terminal",
+      data: { terminalId: "terminal-9" },
+    })
+    await client.dispose()
   })
 })
 

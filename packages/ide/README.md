@@ -114,6 +114,10 @@ entry. A string may use `${env:NAME}`, which expands to the environment variable
     "username": "${env:QENEX_USER}",
     "password": "${env:QENEX_PASSWORD}",
     "label": "QENEX"
+  },
+  "mcpServers": {
+    "openbot": { "command": "npx", "args": ["-y", "openbot-mcp"], "env": { "MCP_TOKEN": "${env:MCP_TOKEN}" } },
+    "remote": { "type": "http", "url": "https://mcp.example/eve", "headers": { "Authorization": "Bearer ${env:MCP_TOKEN}" } }
   }
 }
 ```
@@ -126,7 +130,14 @@ configured server is considered before the built-in ones. Set `"enabled": false`
 built-in server from starting.
 
 An agent that needs authentication is reported as such; sign in with the agent's own CLI
-first. The IDE offers agents file access through ACP, but no terminals.
+first. The IDE offers an agent file access through ACP and commands through the `terminal/*`
+requests: a command runs in the workspace, its output is kept up to the byte limit the agent
+sets, and the agent can kill it or release it. The terminal panel is the user's own shell.
+
+An `mcpServers` entry is given to every ACP agent at `session/new`. `command` names a stdio
+server, `type: "http"` or `type: "sse"` with `url` names a remote one, and `enabled: false`
+keeps an entry that the project config replaced. The QENEX transport uses the agent's own
+tools and is not given MCP servers.
 
 ## Source layout
 

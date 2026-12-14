@@ -2,6 +2,8 @@ import { existsSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join, resolve } from "node:path"
 
+import type { AcpMcpServer } from "./acp/protocol.js"
+
 /** One language server. The IDE starts it on demand for the languages it handles. */
 export interface LspServerConfig {
   readonly command: string
@@ -39,10 +41,25 @@ export interface QenexConfig {
   readonly enabled?: boolean
 }
 
+/**
+ * An MCP server the IDE gives every ACP agent. A stdio server names a command; an HTTP or
+ * SSE server names a URL. An entry with `enabled: false` is kept but not given to an agent.
+ */
+export interface McpServerConfig {
+  readonly type?: "stdio" | "http" | "sse"
+  readonly command?: string
+  readonly args?: readonly string[]
+  readonly env?: Readonly<Record<string, string>>
+  readonly url?: string
+  readonly headers?: Readonly<Record<string, string>>
+  readonly enabled?: boolean
+}
+
 export interface IdeConfig {
   readonly lsp?: { readonly servers?: Readonly<Record<string, LspServerConfig>> }
   readonly agents?: Readonly<Record<string, AcpAgentConfig>>
   readonly qenex?: QenexConfig
+  readonly mcpServers?: Readonly<Record<string, McpServerConfig>>
 }
 
 export class ConfigError extends Error {
@@ -154,6 +171,30 @@ function parseQenex(source: string, path: string, value: unknown): QenexConfig {
   }
 }
 
+function parseMcpServer(source: string, path: string, value: unknown): McpServerConfig {
+  const raw = readObject(source, path, value)
+  const type = raw.type === undefined ? "stdio" : readString(source, `${path}.type`, raw.type)
+  if (type !== "stdio" && type !== "http" && type !== "sse") {
+    fail(source, `${path}.type`, "one of stdio, http or sse")
+  }
+  const enabled = readOptionalBoolean(source, `${path}.enabled`, raw.enabled)
+  if (type === "stdio") {
+    return {
+      type,
+      command: readString(source, `${path}.command`, raw.command),
+      args: raw.args === undefined ? undefined : readStringArray(source, `${path}.args`, raw.args),
+      env: raw.env === undefined ? undefined : readStringMap(source, `${path}.env`, raw.env),
+      enabled,
+    }
+  }
+  return {
+    type,
+    url: readString(source, `${path}.url`, raw.url),
+    headers: raw.headers === undefined ? undefined : readStringMap(source, `${path}.headers`, raw.headers),
+    enabled,
+  }
+}
+
 function parseServers<T>(
   source: string,
   path: string,
@@ -185,6 +226,8 @@ export function parseIdeConfig(text: string, source: string): IdeConfig {
           },
     agents: raw.agents === undefined ? undefined : parseServers(source, "agents", raw.agents, parseAcpAgent),
     qenex: raw.qenex === undefined ? undefined : parseQenex(source, "qenex", raw.qenex),
+    mcpServers:
+      raw.mcpServers === undefined ? undefined : parseServers(source, "mcpServers", raw.mcpServers, parseMcpServer),
   }
   return config
 }
@@ -200,7 +243,28 @@ export function mergeIdeConfig(base: IdeConfig, override: IdeConfig): IdeConfig 
     lsp: { servers: { ...base.lsp?.servers, ...override.lsp?.servers } },
     agents: { ...base.agents, ...override.agents },
     qenex: override.qenex ?? base.qenex,
+    mcpServers: { ...base.mcpServers, ...override.mcpServers },
   }
+}
+
+/** The MCP servers to give an ACP agent: the enabled config entries in the protocol's shape. */
+export function toAcpMcpServers(servers: IdeConfig["mcpServers"]): AcpMcpServer[] {
+  const result: AcpMcpServer[] = []
+  for (const [name, server] of Object.entries(servers ?? {})) {
+    if (server.enabled === false) continue
+    if (server.type === "http" || server.type === "sse") {
+      if (server.url === undefined) continue
+      result.push({ type: server.type, name, url: server.url, headers: pairs(server.headers) })
+      continue
+    }
+    if (server.command === undefined) continue
+    result.push({ name, command: server.command, args: server.args ?? [], env: pairs(server.env) })
+  }
+  return result
+}
+
+function pairs(values: Readonly<Record<string, string>> | undefined): { name: string; value: string }[] {
+  return Object.entries(values ?? {}).map(([name, value]) => ({ name, value }))
 }
 
 /** Loads the user config and the project config, if they exist. */
