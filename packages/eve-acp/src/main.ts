@@ -68,7 +68,7 @@ async function main(): Promise<void> {
   if (command.kind === "serve") {
     const server = await serveEveAcp({ ...options, ...command.endpoint })
     log(`QENEX Eve ACP ${VERSION} listens on ${server.url}`)
-    log("Add this URL and the token to OpenBot as a remote agent.")
+    log(`Bound to ${server.bind}. Add the URL and the token to OpenBot as a remote agent.`)
     const stop = (): void => {
       log("stopping")
       void server.close().finally(() => process.exit(0))

@@ -14,6 +14,7 @@
   "scripts": {
     "dev": "bun src/main.ts",
     "build": "bun scripts/build.ts",
+    "build:all": "bun scripts/build.ts --all",
     "build:npm": "bun scripts/build.ts --npm-only",
     "test": "bun test",
     "typecheck": "tsc --noEmit -p tsconfig.json",

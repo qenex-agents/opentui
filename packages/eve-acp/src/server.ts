@@ -34,8 +34,11 @@ export interface ServeOptions extends EveAcpOptions {
 }
 
 export interface EveAcpServer {
-  /** The address a client connects to. */
+  /** The address a client connects to. A wildcard bind shows the loopback address. */
   readonly url: string
+  /** The address the server is bound to. */
+  readonly bind: string
+  readonly port: number
   close(): Promise<void>
 }
 
@@ -158,10 +161,13 @@ export async function serveEveAcp(options: ServeOptions): Promise<EveAcpServer> 
 
   const address = server.address()
   const port = typeof address === "object" && address !== null ? address.port : options.port
-  const host = options.host.includes(":") && !options.host.startsWith("[") ? `[${options.host}]` : options.host
+  const wildcard = options.host === "0.0.0.0" || options.host === "::" || options.host === "[::]"
+  const local = wildcard ? (options.host.includes(":") ? "::1" : "127.0.0.1") : options.host
 
   return {
-    url: `ws://${host}:${port}${ENDPOINT}`,
+    url: `ws://${formatHost(local)}:${port}${ENDPOINT}`,
+    bind: `${formatHost(options.host)}:${port}`,
+    port,
     async close() {
       clearInterval(heartbeat)
       await acp.close().catch((error) => options.onLog?.(`ACP server close failed: ${errorMessage(error)}`))
@@ -186,6 +192,10 @@ function hostAllowed(host: string, allowed: readonly string[]): boolean {
   if (allowed.length === 0) return true
   const name = (host.split(":")[0] ?? "").toLowerCase()
   return allowed.some((entry) => entry === "*" || entry.toLowerCase() === name)
+}
+
+function formatHost(host: string): string {
+  return host.includes(":") && !host.startsWith("[") ? `[${host}]` : host
 }
 
 function rejectUpgrade(socket: Duplex, status: number, reason: string): void {

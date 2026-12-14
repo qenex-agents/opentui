@@ -1,0 +1,53 @@
+name: QENEX Eve ACP
+
+# Builds the portable executables for every supported platform. A tag such as
+# eve-acp-v0.1.0 also attaches them to a GitHub release.
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["eve-acp-v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build executables
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.1
+      - run: bun install --frozen-lockfile
+      - run: bun run --cwd packages/eve-acp build:all
+      - uses: actions/upload-artifact@v7
+        with:
+          name: qenex-eve-acp
+          path: |
+            packages/eve-acp/dist/cli.js
+            packages/eve-acp/dist/qenex-eve-acp-*
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    if: startsWith(github.ref, 'refs/tags/eve-acp-v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: qenex-eve-acp
+          path: artifacts
+      - uses: softprops/action-gh-release@v3
+        with:
+          files: artifacts/qenex-eve-acp-*
+          name: QENEX Eve ACP ${{ github.ref_name }}
+          tag_name: ${{ github.ref_name }}
+          body: |
+            Portable executables for Windows, macOS and Linux, on x64 and ARM64.
+
+            The npm package `@qenex/eve-acp` runs the same code on any OS with Node 22 or newer, or with Bun.
