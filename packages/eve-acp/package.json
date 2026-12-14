@@ -1,0 +1,49 @@
+{
+  "name": "@qenex/eve-acp",
+  "version": "0.1.0",
+  "description": "QENEX Eve ACP: an Agent Client Protocol server for the QENEX /eve/v1 agent API",
+  "type": "module",
+  "bin": {
+    "qenex-eve-acp": "dist/cli.js"
+  },
+  "main": "dist/cli.js",
+  "files": [
+    "dist/cli.js",
+    "README.md"
+  ],
+  "scripts": {
+    "dev": "bun src/main.ts",
+    "build": "bun scripts/build.ts",
+    "build:all": "bun scripts/build.ts --all",
+    "build:npm": "bun scripts/build.ts --npm-only",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "prepack": "bun run build:npm"
+  },
+  "dependencies": {
+    "@agentclientprotocol/sdk": "1.3.0",
+    "ws": "8.23.2"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.1",
+    "@types/node": "^24.0.0",
+    "@types/ws": "^8.18.0",
+    "typescript": "^5"
+  },
+  "engines": {
+    "bun": ">=1.3.14",
+    "node": ">=22"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/qenex-agents/opentui",
+    "directory": "packages/eve-acp"
+  },
+  "keywords": [
+    "qenex",
+    "acp",
+    "agent-client-protocol",
+    "eve"
+  ]
+}
