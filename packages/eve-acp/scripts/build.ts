@@ -20,7 +20,7 @@
  */
 
 import { spawnSync } from "node:child_process"
-import { chmodSync, copyFileSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { basename, join, resolve } from "node:path"
 
 interface BuildTarget {
@@ -142,9 +142,14 @@ function findTarget(name: string): BuildTarget {
 function hostTarget(): BuildTarget {
   const os = process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : "linux"
   const arch = process.arch === "arm64" ? "arm64" : "x64"
-  const report = process.report?.getReport() as { header?: { glibcVersionRuntime?: string } } | undefined
-  const musl = os === "linux" && report?.header?.glibcVersionRuntime === undefined
+  const musl = os === "linux" && isMusl()
   return findTarget(`bun-${os}-${arch}${musl ? "-musl" : ""}`)
+}
+
+function isMusl(): boolean {
+  const report = process.report?.getReport() as { header?: { glibcVersionRuntime?: string } } | undefined
+  if (report?.header?.glibcVersionRuntime !== undefined) return false
+  return ["x86_64", "aarch64"].some((arch) => existsSync(`/lib/ld-musl-${arch}.so.1`))
 }
 
 function artifactPath(target: BuildTarget): string {
